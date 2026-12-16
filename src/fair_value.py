@@ -36,8 +36,11 @@ Outputs (data/processed/):
   fv_outcomes.csv    one row per included meeting x outcome level: FV prob, realized
 
 Usage (from the project root):
-    python -m src.fair_value
+    python -m src.fair_value                       # primary rules
+    python -m src.fair_value --min-post-frac 0.10 --tag _robust
+        # robustness check: looser late-month rule, outputs fv_*_robust.csv
 """
+import argparse
 import calendar
 import math
 from datetime import datetime, time, timedelta
@@ -80,6 +83,13 @@ def outcome_probs(delta):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--min-post-frac", type=float, default=MIN_POST_FRAC,
+                    help="minimum share of the month after the meeting (rule 1)")
+    ap.add_argument("--tag", default="", help="suffix for output files")
+    args = ap.parse_args()
+    min_post = args.min_post_frac
+
     markets = pd.read_csv(PROC / "kalshi_markets.csv")
     candles = pd.read_csv(PROC / "kalshi_candles.csv")
     rates = pd.read_csv(PROC / "rates_daily.csv", parse_dates=["date"])
@@ -90,7 +100,6 @@ def main():
 
     markets["strike"] = markets["strike"].round(2)
     candles["strike"] = candles["strike"].round(2)
-    
     # Kalshi's last trading time is 1:55 PM ET on the meeting day.
     markets["meeting"] = (pd.to_datetime(markets["close_time"], utc=True)
                           .dt.tz_convert(NY).dt.date)
@@ -106,10 +115,14 @@ def main():
         info = {"event": ev, "meeting": mdate, "entry": entry,
                 "meeting_day": d, "days_in_month": N, "post_frac": round(post, 3)}
 
-        # Rule 1: enough of the month after the meeting.
-        if post < MIN_POST_FRAC:
+        # Rule 1: enough of the month after the meeting (and at least one day).
+        if N - d < 1:
             mt_rows.append({**info, "included": False,
-                            "reason": "post-meeting share of month < 25%"})
+                            "reason": "meeting on last day of month"})
+            continue
+        if post < min_post:
+            mt_rows.append({**info, "included": False,
+                            "reason": f"post-meeting share of month < {min_post:.0%}"})
             continue
 
         # Rule 2: an in-month futures close strictly before the meeting day.
@@ -180,9 +193,9 @@ def main():
     th = pd.concat(th_rows, ignore_index=True) if th_rows else pd.DataFrame()
     out = pd.DataFrame(out_rows)
     PROC.mkdir(parents=True, exist_ok=True)
-    mt.to_csv(PROC / "fv_meetings.csv", index=False)
-    th.to_csv(PROC / "fv_thresholds.csv", index=False)
-    out.to_csv(PROC / "fv_outcomes.csv", index=False)
+    mt.to_csv(PROC / f"fv_meetings{args.tag}.csv", index=False)
+    th.to_csv(PROC / f"fv_thresholds{args.tag}.csv", index=False)
+    out.to_csv(PROC / f"fv_outcomes{args.tag}.csv", index=False)
 
     # ---- summary and sanity checks ----
     inc = mt[mt["included"]]

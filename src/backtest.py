@@ -18,8 +18,13 @@ Outputs (data/processed/):
   bt_meetings.csv  P&L by meeting at each method's chosen w
   bt_trades.csv    every order placed at the chosen w
 
-Usage (from the project root): python -m src.backtest
+Usage (from the project root):
+    python -m src.backtest                                  # primary
+    python -m src.backtest --tag _robust --split-after 2024-06-30
+        # robustness: reads fv_*_robust.csv, keeps the primary IS/OOS boundary
 """
+import argparse
+
 import numpy as np
 import pandas as pd
 
@@ -74,14 +79,28 @@ def summarize(df):
 
 
 def main():
-    th_all = pd.read_csv(f"{PROC}/fv_thresholds.csv")
-    out_all = pd.read_csv(f"{PROC}/fv_outcomes.csv")
-    mt = pd.read_csv(f"{PROC}/fv_meetings.csv", parse_dates=["meeting"])
-    events = mt[mt["included"]].sort_values("meeting")["event"].tolist()
-    n_is = len(events) // 2
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tag", default="", help="suffix of fv_*/bt_* files")
+    ap.add_argument("--split-after", default=None,
+                    help="IS = meetings on or before this date (default: first half)")
+    args = ap.parse_args()
+    tag = args.tag
+
+    th_all = pd.read_csv(f"{PROC}/fv_thresholds{tag}.csv")
+    out_all = pd.read_csv(f"{PROC}/fv_outcomes{tag}.csv")
+    mt = pd.read_csv(f"{PROC}/fv_meetings{tag}.csv", parse_dates=["meeting"])
+    inc = mt[mt["included"]].sort_values("meeting")
+    events = inc["event"].tolist()
+    if args.split_after:
+        n_is = int((inc["meeting"] <= pd.Timestamp(args.split_after)).sum())
+    else:
+        n_is = len(events) // 2
     is_ev, oos_ev = events[:n_is], events[n_is:]
-    print(f"{len(events)} meetings: IS {len(is_ev)} ({is_ev[0]} .. {is_ev[-1]}), "
-          f"OOS {len(oos_ev)} ({oos_ev[0]} .. {oos_ev[-1]})\n")
+    span = lambda evs: f"({evs[0]} .. {evs[-1]})" if evs else "(none)"
+    print(f"{len(events)} meetings: IS {len(is_ev)} {span(is_ev)}, "
+          f"OOS {len(oos_ev)} {span(oos_ev)}\n")
+    if not is_ev or not oos_ev:
+        raise SystemExit("Need at least one meeting on each side of the split.")
 
     grid = []
     for method in METHODS:
@@ -90,7 +109,7 @@ def main():
                 df, _ = run(evs, method, w, th_all, out_all)
                 grid.append({"method": method, "w": w, "split": split, **summarize(df)})
     grid = pd.DataFrame(grid)
-    grid.to_csv(f"{PROC}/bt_grid.csv", index=False)
+    grid.to_csv(f"{PROC}/bt_grid{tag}.csv", index=False)
     show = grid.copy()
     for c in ("total_return", "worst"):
         show[c] = (show[c] * 100).round(2).astype(str) + "%"
@@ -115,9 +134,9 @@ def main():
                   f"traded {s['traded']}/{s['meetings']}  fees ${s['fees']:.2f}")
 
     meetings = pd.concat(meetings, ignore_index=True)
-    meetings.to_csv(f"{PROC}/bt_meetings.csv", index=False)
-    pd.DataFrame(all_trades).to_csv(f"{PROC}/bt_trades.csv", index=False)
-    print(f"\nSaved bt_grid.csv, bt_meetings.csv, bt_trades.csv to {PROC}/")
+    meetings.to_csv(f"{PROC}/bt_meetings{tag}.csv", index=False)
+    pd.DataFrame(all_trades).to_csv(f"{PROC}/bt_trades{tag}.csv", index=False)
+    print(f"\nSaved bt_grid{tag}.csv, bt_meetings{tag}.csv, bt_trades{tag}.csv to {PROC}/")
 
 
 if __name__ == "__main__":
